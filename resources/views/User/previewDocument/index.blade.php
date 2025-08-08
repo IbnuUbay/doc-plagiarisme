@@ -62,6 +62,32 @@
                 <div id="document-content" class="prose dark:prose-invert max-w-none bg-gray-50 dark:bg-neutral-900 rounded-lg p-4 overflow-auto max-h-[90vh] border dark:border-neutral-700">
                     <p>Memuat pratinjau dokumen...</p>
                 </div>
+                {{-- Hasil Deteksi Plagiarisme Teks --}}
+                <div class="mt-8">
+                    @if (!empty($sentences))
+                        <h2 class="text-lg font-semibold mb-2">Hasil Deteksi Plagiarisme Teks:</h2>
+                        <div class="space-y-4">
+                            @foreach ($sentences as $sentence)
+                                <div class="border-b pb-2">
+                                    @if ($sentence['plagiarized'])
+                                        <p class="bg-yellow-300 p-1 rounded font-medium">{{ $sentence['text'] }}</p>
+                                        @if (!empty($sentence['other_locations']))
+                                            <ul class="text-sm text-gray-700 mt-1 list-disc list-inside">
+                                                @foreach ($sentence['other_locations'] as $loc)
+                                                    <li>{{ $loc['title'] }} (halaman {{ $loc['page'] }})</li>
+                                                @endforeach
+                                            </ul>
+                                        @endif
+                                    @else
+                                        <p>{{ $sentence['text'] }}</p>
+                                    @endif
+                                </div>
+                            @endforeach
+                        </div>
+                    @else
+                        <p class="text-gray-500">Belum ada hasil deteksi teks untuk dokumen ini.</p>
+                    @endif
+                </div>
             </div>
         @endif
     </div>

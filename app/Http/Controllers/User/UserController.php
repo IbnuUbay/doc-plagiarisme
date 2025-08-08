@@ -50,6 +50,8 @@ class UserController extends Controller
     public function upload(Request $request)
     {
         $user = auth()->user();
+        // Set waktu maksimum eksekusi 5 menit (300 detik)
+        set_time_limit(300);
         if (!$user->nim || !$user->prodi || !$user->angkatan || !$user->kelas) {
             return response()->json([
                 'success' => false,
@@ -150,9 +152,17 @@ class UserController extends Controller
             return view('user.previewDocument.index', ['file' => $file, 'error' => 'Dokumen masih dalam proses.']);
         }
 
+        $sentences = [];
+
+        $response = Http::get($this->apiUrl . '/api/get-result/' . $file->id);
+        if ($response->successful() && isset($response['data']['sentences'])) {
+            $sentences = $response['data']['sentences'];
+        }
+
         return view('user.previewDocument.index', [
             'file' => $file,
-            'image_plagiarism_report' => $file->imagePlagiarismReports
+            'image_plagiarism_report' => $file->imagePlagiarismReports,
+            'sentences' => $sentences
         ]);
     }
 

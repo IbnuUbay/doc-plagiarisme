@@ -7,6 +7,9 @@ import mysql.connector
 from utils_py.utils import split_and_fix_sentences
 from dotenv import load_dotenv
 from image_similarity_py.image_similarity import ImageSimilarityModel
+from utils_py.needleman_wunsch import needleman_wunsch_similarity
+
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 load_dotenv()
@@ -18,7 +21,7 @@ class DatabaseManager:
                 host=os.getenv('DB_HOST', 'localhost'),
                 user=os.getenv('DB_USERNAME', 'root'),
                 password=os.getenv('DB_PASSWORD', ''),
-                database=os.getenv('DB_DATABASE', 'myskripsi')
+                database=os.getenv('DB_DATABASE', 'plagiarism_db')
             )
             self.cursor = self.connection.cursor(dictionary=True)
             logging.info("Database connection established successfully")
@@ -186,74 +189,74 @@ class DatabaseManager:
         try:
             logging.info(f"Calculating plagiarism for document ID: {doc_id}")
 
-            self.cursor.execute("SELECT COUNT(id) FROM document_hashes")
-            doc_count = self.cursor.fetchone()['COUNT(id)']
+            # Ambil kalimat dari dokumen ini
+            self.cursor.execute("""
+                SELECT hl.page_number, sh.text
+                FROM hash_locations hl
+                JOIN sentence_hashes sh ON hl.hash_id = sh.id
+                WHERE hl.doc_id = %s
+                ORDER BY hl.page_number
+            """, (doc_id,))
+            current_sentences = self.cursor.fetchall()
+            # (Opsional) Batasi hanya 200 kalimat awal jika dokumen sangat besar
+            current_sentences = current_sentences[:200]
 
-            base_query = """
-                WITH current_doc_sentences AS (
-                    SELECT DISTINCT sh.id as sentence_id, sh.text as sentence_text, sh.hash_value, hl.page_number
-                    FROM hash_locations hl JOIN sentence_hashes sh ON hl.hash_id = sh.id
-                    WHERE hl.doc_id = %s
-                ),
-                matching_sentences AS (
-                    SELECT cds.sentence_text, cds.page_number as source_page,
-                        hl2.doc_id as matching_doc_id, hl2.page_number as matching_page,
-                        d.title as matching_doc_title
-                    FROM current_doc_sentences cds
-                    JOIN hash_locations hl2 ON hl2.hash_id IN (SELECT id FROM sentence_hashes WHERE hash_value = cds.hash_value)
-                    LEFT JOIN documents d ON hl2.doc_id = d.doc_id
-                    {where_clause}
-                )
-                SELECT cds.sentence_text as text, cds.page_number,
-                    COUNT(DISTINCT ms.matching_doc_id) as match_count,
-                    GROUP_CONCAT(DISTINCT CONCAT(ms.matching_doc_id, ':', COALESCE(ms.matching_doc_title, CONCAT('Document ', ms.matching_doc_id)), ':', ms.matching_page) SEPARATOR '|') as matching_docs
-                FROM current_doc_sentences cds
-                LEFT JOIN matching_sentences ms ON cds.sentence_text = ms.sentence_text
-                GROUP BY cds.sentence_id, cds.sentence_text, cds.page_number
-                ORDER BY cds.page_number, cds.sentence_id
-            """
+            # Ambil kalimat dari dokumen lain
+            self.cursor.execute("""
+                SELECT hl.doc_id, hl.page_number, sh.text, d.title
+                FROM hash_locations hl
+                JOIN sentence_hashes sh ON hl.hash_id = sh.id
+                JOIN documents d ON hl.doc_id = d.doc_id
+                WHERE hl.doc_id != %s
+                ORDER BY hl.doc_id DESC
+                LIMIT 5000
+            """, (doc_id,))
+            other_sentences = self.cursor.fetchall()
 
-            where_clause = ""
-            params = (doc_id,)
-
-            if doc_count > 1:
-                where_clause = "WHERE hl2.doc_id != %s"
-                params = (doc_id, doc_id)
-
-            final_query = base_query.format(where_clause=where_clause)
-
-            self.cursor.execute(final_query, params)
-
-            results = self.cursor.fetchall()
-
-            total_sentences = len(results)
+            total_sentences = len(current_sentences)
             plagiarized_sentences = []
-            all_sentences = []
 
-            for row in results:
+            from utils_py.needleman_wunsch import needleman_wunsch_similarity
+
+            for row in current_sentences:
+                current_text = self._normalize_text(row['text'])
+                # Lewati kalimat yang terlalu pendek atau terlalu panjang
+                if len(current_text) < 20 or len(current_text) > 300:
+                    continue  # skip kalimat yang terlalu pendek atau panjang
+                page_number = row['page_number']
+
                 other_locations = []
-                matching_docs_str = row.get('matching_docs')
-                if matching_docs_str:
-                    for doc_info in matching_docs_str.split('|'):
-                        if doc_info:
-                            parts = doc_info.split(':')
-                            if len(parts) >= 3:
-                                doc_id_str, title, page = parts[0], parts[1], parts[2]
-                                other_locations.append({'doc_id': int(doc_id_str), 'title': title, 'page': int(page)})
+                is_plagiarized = False
 
-                is_plagiarized = len(other_locations) > 0
+
+                for other in other_sentences:
+                    other_text = self._normalize_text(other['text'])
+                    score = needleman_wunsch_similarity(current_text, other_text)
+
+                    if score > 0.85:
+                        is_plagiarized = True
+                        other_locations.append({
+                            'doc_id': other['doc_id'],
+                            'title': other['title'],
+                            'page': other['page_number']
+                        })
+                        if score > 0.90:
+                            break  # Stop cek lagi, cukup satu match kuat
+
                 if is_plagiarized:
-                    plagiarized_sentences.append({'text': row['text'], 'matches': other_locations})
+                    plagiarized_sentences.append({
+                        'text': row['text'],
+                        'matches': other_locations
+                    })
 
-                all_sentences.append({'text': row['text'], 'plagiarized': is_plagiarized, 'other_locations': other_locations, 'page': row['page_number']})
-
-            plagiarism_percentage = round((len(plagiarized_sentences) / total_sentences * 100), 2) if total_sentences > 0 else 0
-
-            return total_sentences, plagiarized_sentences, plagiarism_percentage
+            similarity_percentage = round((len(plagiarized_sentences) / total_sentences * 100), 2) if total_sentences > 0 else 0
+            return total_sentences, plagiarized_sentences, similarity_percentage
 
         except mysql.connector.Error as err:
             logging.error(f"Error calculating plagiarism: {err}")
             raise
+
+
 
     def _normalize_text(self, text):
         text = text.lower()
